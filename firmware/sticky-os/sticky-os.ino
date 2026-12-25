@@ -261,6 +261,16 @@ struct TouchSample {
   uint32_t at;   // millis()
 };
 static bool touchOk;
+// Draw (draw.ino): the finger writes, so the sampler keeps every move; and the
+// quarter turns its ink was made in, -1 while it is empty.
+static volatile bool touchKeepMoves;
+static int drawRotation = -1;
+static bool drawActive();
+static void drawTouch();
+static void drawLeave();
+static void drawDrawApp();
+static void drawSync();
+static void drawAppIcon(int cx, int cy, int s);
 
 struct Readings {
   bool climate, battery;
@@ -278,19 +288,19 @@ static Readings now;
 // "app <n>" uses them): a new app takes the next number, and APP_ORDER says
 // where it goes on the home screen.
 enum App { APP_CLOCK, APP_WEATHER, APP_CALENDAR, APP_NOTES, APP_TIMER, APP_PHOTOS, APP_CLAUDE, APP_SETTINGS, APP_ABOUT,
-           APP_QUOTE, APP_RECIPES, APP_GAMES, APP_BOOKS, APP_BUS, APP_QR, APP_CLUJBUS, APP_SDAPPS, APP_CLIMATE, APP_COUNT };
+           APP_QUOTE, APP_RECIPES, APP_GAMES, APP_BOOKS, APP_BUS, APP_QR, APP_CLUJBUS, APP_SDAPPS, APP_CLIMATE, APP_DRAW, APP_COUNT };
 // English, for the log; the screens use appName().
 static const char *const APP_NAMES[] = {"Clock", "Weather", "Calendar", "Notes", "Timer", "Photos", "Claude", "Settings", "About",
-                                        "Quote", "Recipes", "Games", "Books", "Bus UK", "QR", "ClujBus", "SD apps", "Climate log"};
+                                        "Quote", "Recipes", "Games", "Books", "Bus UK", "QR", "ClujBus", "SD apps", "Climate log", "Draw"};
 static const StrId APP_LABELS[] = {S_APP_CLOCK, S_APP_WEATHER, S_APP_CALENDAR, S_APP_NOTES, S_APP_TIMER, S_APP_PHOTOS,
                                    S_APP_CLAUDE, S_APP_SETTINGS, S_APP_ABOUT, S_APP_QUOTE, S_APP_RECIPES, S_APP_GAMES, S_APP_BOOKS,
-                                   S_APP_BUS, S_APP_QR, S_APP_CLUJBUS, S_APP_SDAPPS, S_APP_CLIMATE};
+                                   S_APP_BUS, S_APP_QR, S_APP_CLUJBUS, S_APP_SDAPPS, S_APP_CLIMATE, S_APP_DRAW};
 // Installed apps (sdapps.ino) have numbers from APP_PKG on: APP_PKG + their place in its list.
 // One runs in the APP_SDAPPS slot, which has no icon of its own.
 static const int APP_PKG = 64;
 static const char *sdPkgName(int k);
 #define appName(a) ((a) >= APP_PKG ? sdPkgName((a) - APP_PKG) : T(APP_LABELS[a]))  // a macro: Arduino puts its prototypes above the first function
-static const int APP_ORDER[APP_COUNT] = {APP_CLOCK, APP_WEATHER, APP_CALENDAR, APP_NOTES, APP_TIMER, APP_PHOTOS,
+static const int APP_ORDER[APP_COUNT] = {APP_CLOCK, APP_WEATHER, APP_CALENDAR, APP_NOTES, APP_DRAW, APP_TIMER, APP_PHOTOS,
                                          APP_BOOKS, APP_CLIMATE, APP_BUS, APP_CLUJBUS, APP_SDAPPS, APP_QR, APP_QUOTE, APP_RECIPES, APP_GAMES, APP_CLAUDE, APP_SETTINGS, APP_ABOUT};
 
 // What fills the screen: the home screen, an app, the quick settings over
@@ -717,10 +727,11 @@ static void panelQueue(const uint8_t *frame, bool full) {
 static void show(bool full) {
   if (!panel || quietWake) return;
   bool idle = (int32_t)(millis() - lastActivity) > 60000;
-  int cost = idle ? 1 : 5;
+  bool drawing = screen == SCREEN_APP && app == APP_DRAW;
+  int cost = idle || drawing ? 1 : 5;
   if (greyShown) full = true;
   else if (!full && partials + cost > GHOST_BUDGET) {  // partial refreshes leave ghosts that add up
-    if (idle || partials + cost > GHOST_CAP) full = true;  // nobody here (or far over): now
+    if (idle || (!drawing && partials + cost > GHOST_CAP)) full = true;  // nobody here (or far over): now
     else fullDue = true;                                    // in use: once it's quiet (showFullWhenQuiet())
   }
   drawVoiceCard();
@@ -1036,7 +1047,7 @@ static bool touchBegin() {
 // 1.9 s) is not lost. loop() then runs the same tap and swipe rules on the
 // queued samples as it did on its own reads. Moves are folded: only where a
 // finger went down and where it was last matter to those rules.
-static const int TOUCH_Q = 64;
+static const int TOUCH_Q = 256;
 static TouchSample touchQ[TOUCH_Q];
 static int touchQHead, touchQLen;
 static portMUX_TYPE touchQLock = portMUX_INITIALIZER_UNLOCKED;
@@ -1045,7 +1056,7 @@ static volatile uint32_t touchQDropped;
 static void touchQPush(const TouchSample &t) {
   portENTER_CRITICAL(&touchQLock);
   int last = (touchQHead + touchQLen - 1) % TOUCH_Q, prev = (touchQHead + touchQLen - 2 + TOUCH_Q) % TOUCH_Q;
-  if (t.count > 0 && touchQLen >= 2 && touchQ[last].count > 0 && touchQ[prev].count > 0) {
+  if (!touchKeepMoves && t.count > 0 && touchQLen >= 2 && touchQ[last].count > 0 && touchQ[prev].count > 0) {
     touchQ[last] = t;  // a move after a move: keep the newest (the down before them stays)
   } else if (touchQLen < TOUCH_Q) {
     touchQ[(touchQHead + touchQLen++) % TOUCH_Q] = t;
@@ -1194,6 +1205,7 @@ static int heldRotation() {
 
 // The rotation the settings ask for now. Automatic keeps the last one while the board lies flat.
 static int wantedRotation() {
+  if (screen == SCREEN_APP && app == APP_DRAW && drawRotation >= 0) return drawRotation;
   switch (settings.turn) {
     case TURN_LANDSCAPE: return 0;
     case TURN_LANDSCAPE_FLIPPED: return 2;
@@ -4256,6 +4268,7 @@ static void appIcon(int a, int cx, int cy, int s) {
     case APP_QR: qrIcon(cx, cy, s, t); break;
     case APP_SDAPPS: sdAppsIcon(cx, cy, s, t); break;
     case APP_CLIMATE: climateIcon(cx, cy, s, t); break;
+    case APP_DRAW: drawAppIcon(cx, cy, s); break;
     case APP_ABOUT: {
       ring(cx, cy, r, t);
       canvas->fillCircle(cx, cy - r * 45 / 100, t, INK);
@@ -5995,6 +6008,7 @@ static void render(bool full) {
     case APP_CLIMATE: drawClimate(); break;
     case APP_CALENDAR: xSemaphoreTake(dataLock, portMAX_DELAY); drawCalendar(); xSemaphoreGive(dataLock); break;
     case APP_NOTES: drawNotes(); break;
+    case APP_DRAW: drawDrawApp(); break;
     case APP_SETTINGS: drawSettings(); break;
     case APP_TIMER: drawTimer(); break;
     case APP_ABOUT: xSemaphoreTake(dataLock, portMAX_DELAY); drawAbout(); xSemaphoreGive(dataLock); break;
@@ -6278,6 +6292,7 @@ static void deepSleep(bool redraw, bool off) {
   if (screen == SCREEN_APP && app == APP_SDAPPS && !off) sdAppsHassId(rtcHassApp, sizeof rtcHassApp);
   updMarkGood("deep sleep");  // waking is a restart: it mustn't go back to the old firmware
   booksSync();  // the place in the book, onto the card
+  drawSync();   // the drawing, into flash
   // Persist the latest weather in RTC memory so wakes show it right away.
   if (dataLock) xSemaphoreTake(dataLock, portMAX_DELAY);
   if (weather.ok) rtcWeather = weather;
@@ -6826,6 +6841,29 @@ static void shotSay(const String &note, const String &detail) {
   redrawDue = true, redrawAskedAt = 0;  // the loop draws it (not from inside show())
 }
 
+// A PNG into a folder of the card, named by the clock. False if it couldn't be written.
+static bool cardSavePng(const char *folder, const std::vector<uint8_t> &png, String &name) {
+  String dir = String(CARD_ROOT) + "/" + folder, path;
+  mkdir(dir.c_str(), 0777);
+  time_t now = time(nullptr);
+  struct tm tm;
+  localtime_r(&now, &tm);
+  struct stat st;
+  for (int n = 1; n < 10000; n++) {
+    char buf[32];
+    if (!shotName(tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, n, buf, sizeof buf)) break;
+    name = buf;
+    if (tm.tm_year + 1900 >= 2024 && n > 1) name = name.substring(0, name.length() - 4) + "-" + n + ".png";  // two in one second
+    path = dir + "/" + name;
+    if (stat(path.c_str(), &st) != 0) break;
+  }
+  FILE *f = path.length() ? fopen(path.c_str(), "wb") : nullptr;
+  bool ok = f && fwrite(png.data(), 1, png.size(), f) == png.size();
+  if (f) ok = fclose(f) == 0 && ok;
+  if (!ok && f) remove(path.c_str());
+  return ok;
+}
+
 // The picture on the panel, as a PNG on the card: /screenshots/<date>_<time>.png
 // (shot-<n>.png before the clock is set). four: the four-grey frame of a photo.
 static void shotTake(bool four) {
@@ -6846,26 +6884,9 @@ static void shotTake(bool four) {
     ok = shotPngMono(px, NW, NH, rotation, png);
     if (invertMask) for (size_t i = 0; i < n; i++) px[i] ^= 0xFF;
   }
-  String dir = String(CARD_ROOT) + "/screenshots", name, path;
-  mkdir(dir.c_str(), 0777);
-  time_t now = time(nullptr);
-  struct tm tm;
-  localtime_r(&now, &tm);
-  struct stat st;
-  for (int n = 1; ok && n < 10000; n++) {
-    char buf[32];
-    if (!shotName(tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, n, buf, sizeof buf)) break;
-    name = buf;
-    if (tm.tm_year + 1900 >= 2024 && n > 1) name = name.substring(0, name.length() - 4) + "-" + n + ".png";  // two in one second
-    path = dir + "/" + name;
-    if (stat(path.c_str(), &st) != 0) break;
-  }
-  FILE *f = ok ? fopen(path.c_str(), "wb") : nullptr;
-  ok = f && fwrite(png.data(), 1, png.size(), f) == png.size();
-  if (f) ok = fclose(f) == 0 && ok;
-  if (!ok) {
-    if (f) remove(path.c_str());
-    Serial.printf("shot: %s failed\n", path.c_str());
+  String name;
+  if (!ok || !cardSavePng("screenshots", png, name)) {
+    Serial.println("shot: save failed");
     return shotSay(T(S_SHOT_FAILED), "");
   }
   Serial.printf("shot: screenshots/%s, %u bytes, %s, in %lu ms\n", name.c_str(), (unsigned)png.size(),
@@ -8374,7 +8395,12 @@ void loop() {
   // countdown. OK or the Leave button ends it (action(), tap()).
   if (setupMode) bleProvTick();
 
-  if (touchOk) {
+  touchKeepMoves = drawActive();
+  if (!touchKeepMoves) drawLeave();
+  if (touchOk && touchKeepMoves) {
+    wasTouching = false;
+    drawTouch();
+  } else if (touchOk) {
     // A touch acts when the finger lifts: little movement is a tap, more is a swipe.
     static int downX, downY, lastX, lastY;
     static uint32_t lastSeen;

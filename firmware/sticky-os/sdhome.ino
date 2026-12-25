@@ -7,7 +7,7 @@
 // built-in ClujBus's).
 
 static const char *const APP_IDS[] = {"clock", "weather", "calendar", "notes", "timer", "photos", "claude", "settings", "about",
-                                      "quote", "recipes", "games", "books", "bus", "qr", "clujbus-builtin", "sdapps", "climate"};
+                                      "quote", "recipes", "games", "books", "bus", "qr", "clujbus-builtin", "sdapps", "climate", "draw"};
 static_assert(sizeof APP_IDS / sizeof APP_IDS[0] == APP_COUNT, "an id for each App");
 
 static bool homeListed(int a) { return a != APP_SETTINGS && a != APP_SDAPPS && a != APP_CLUJBUS; }

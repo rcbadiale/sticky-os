@@ -1200,3 +1200,14 @@
 {S_CLM_ABOUT, "Regista a temperatura e a humidade aqui durante dias, a dormir e sem WiFi."},
 {S_CLM_NO_TIME, "O aparelho ainda não sabe as horas. Ligue-o ao WiFi uma vez e depois comece."},
 {S_CLM_CANT_SAVE, "Não foi possível guardar a última medição. A memória está cheia?"},
+
+// Draw (draw.ino)
+{S_APP_DRAW, "Desenho"},
+{S_DRAW_UNDO, "Desfazer"},
+{S_DRAW_THIN, "Fino"},
+{S_DRAW_THICK, "Grosso"},
+{S_DRAW_ERASER, "Borracha"},
+{S_DRAW_CLEAR, "Limpar"},
+{S_DRAW_SAVE, "Guardar"},
+{S_DRAW_SAVED, "Desenho guardado"},
+{S_DRAW_FAILED, "Não foi possível guardar o desenho"},

@@ -55,6 +55,7 @@ The board itself: **[reTerminal Sticky at Seeed Studio](https://stickyos.org/buy
 | Weather | Now and five days, and any day's hours (Open-Meteo, no key needed) |
 | Calendar | What's on now and next, the week, the agenda (your Google, iCloud or Outlook calendar's iCal link; or your InfluxDB) |
 | Notes | Tasks and notes, typed or spoken; the AI sorts them (needs an OpenAI or OpenRouter key) |
+| Draw | Quick scribbles with a finger: two pens, an eraser, undo; kept through sleep, saved as a PNG to a microSD card |
 | Timer | A countdown that rings even with sounds off |
 | Photos | Photos sent from the setup app, and JPEGs from a microSD card; double-tap for full screen |
 | Quote | Quote of the Day from ZenQuotes, or the board's own list offline; double-tap for full screen |

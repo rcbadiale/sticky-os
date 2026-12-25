@@ -622,3 +622,4 @@ S(S_CLM_LEAVE, "You can leave it now. The board sleeps and wakes by itself to me
 S(S_CLM_ABOUT, "Records the temperature and humidity here for days, asleep and with no WiFi.")
 S(S_CLM_NO_TIME, "The board doesn't know the time yet. Connect it to WiFi once, then start.")
 S(S_CLM_CANT_SAVE, "Couldn't save the last reading. Is the storage full?")
+#include "strings_draw.h"  // the Draw app (draw.ino)

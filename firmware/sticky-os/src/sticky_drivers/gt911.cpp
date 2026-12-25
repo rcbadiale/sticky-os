@@ -423,10 +423,10 @@ int8_t GT911::read_points(GTPoint* points, uint8_t maxPoints)
         {
             const uint8_t* ptData = &rawData[static_cast<size_t>(i) * 8U];
 
-            const uint16_t x = static_cast<uint16_t>(ptData[0] | (static_cast<uint16_t>(ptData[1]) << 8));
-            const uint16_t y = static_cast<uint16_t>(ptData[2] | (static_cast<uint16_t>(ptData[3]) << 8));
-            const uint16_t size = static_cast<uint16_t>(ptData[4] | (static_cast<uint16_t>(ptData[5]) << 8));
-            const uint8_t id = ptData[7];
+            const uint16_t x = static_cast<uint16_t>(ptData[1] | (static_cast<uint16_t>(ptData[2]) << 8));
+            const uint16_t y = static_cast<uint16_t>(ptData[3] | (static_cast<uint16_t>(ptData[4]) << 8));
+            const uint16_t size = static_cast<uint16_t>(ptData[5] | (static_cast<uint16_t>(ptData[6]) << 8));
+            const uint8_t id = ptData[0];
 
             const uint16_t mapX = mapCoord(x, maxXSensor_, width_);
             const uint16_t mapY = mapCoord(y, maxYSensor_, height_);

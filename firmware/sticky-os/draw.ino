@@ -12,6 +12,9 @@ static const char *const DRAW_FILE = "/draw.bin";  // on LittleFS: one byte of r
 
 static GFXcanvas1 *drawInk;  // NW x NH, drawn with the screen's rotation
 static uint8_t *drawBefore;  // the picture before the last stroke or Clear (Undo)
+static uint8_t *drawStart;   // the picture as the stroke under the finger found it
+static int drawStartRotation;
+static bool drawStroking;
 static int drawBeforeRotation = -1;  // drawRotation as it was then
 static bool drawHasBefore, drawUnsaved, drawScreenDirty;
 static int drawPen = DRAW_THIN;
@@ -22,6 +25,7 @@ static int drawFinger = DRAW_UP;
 static int drawX0, drawY0, drawX, drawY;
 static uint8_t drawId;
 static uint32_t drawSeen, drawDownAt;
+static uint32_t drawPressAt;  // the touch's first sample, by the sampler's clock
 static bool drawSwallow;  // something came over the screen with the finger down: drop the rest of its touch
 
 static const size_t DRAW_BYTES = NW / 8 * NH;
@@ -31,9 +35,11 @@ static bool drawBegin() {
   if (drawInk) return true;
   GFXcanvas1 *c = new GFXcanvas1(NW, NH);
   uint8_t *before = (uint8_t *)heap_caps_malloc(DRAW_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if (!c || !c->getBuffer() || !before) {
+  uint8_t *start = (uint8_t *)heap_caps_malloc(DRAW_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!c || !c->getBuffer() || !before || !start) {
     delete c;
     free(before);
+    free(start);
     return false;
   }
   c->fillScreen(PAPER);
@@ -45,6 +51,7 @@ static bool drawBegin() {
   }
   if (f) f.close();
   drawBefore = before;
+  drawStart = start;
   drawInk = c;
   return true;
 }
@@ -127,6 +134,16 @@ static void drawKeep() {
   drawHasBefore = true;
 }
 
+// The stroke is over: an Undo step, unless it changed nothing (the eraser on bare paper).
+static void drawStrokeDone() {
+  if (!drawStroking) return;
+  drawStroking = false;
+  if (!memcmp(drawStart, drawInk->getBuffer(), DRAW_BYTES)) return;
+  std::swap(drawStart, drawBefore);
+  drawBeforeRotation = drawStartRotation;
+  drawHasBefore = true;
+}
+
 static bool drawBlank() {
   const uint8_t *p = drawInk->getBuffer();
   for (size_t i = 0; i < DRAW_BYTES; i++)
@@ -180,13 +197,15 @@ static void drawLift() {
   int was = drawFinger;
   drawFinger = DRAW_UP;
   int dy = drawY - drawY0;
+  drawStrokeDone();
   if (was == DRAW_STROKE && drawPen == DRAW_ERASE && drawBlank()) drawRotation = -1;
   if (was == DRAW_BAR) {  // as everywhere: pull down for quick settings, tap for home
     if (dy > 70) openQuick();
     else if (abs(drawX - drawX0) < 40 && abs(dy) < 40) goHome();
   } else if (was == DRAW_TOOL) {
     if (dy < -70) goHome();  // up from the bottom edge
-    else if (abs(drawX - drawX0) < 40 && abs(dy) < 40) drawButton(drawButtonAt(drawX0));
+    else if (abs(drawX - drawX0) < 40 && abs(dy) < 40 && drawSeen - drawPressAt < 1000)  // not a resting hand
+      drawButton(drawButtonAt(drawX0));
   }
 }
 
@@ -216,7 +235,11 @@ static void drawTouch() {
         drawFinger = DRAW_IGNORE;
         continue;
       }
-      if (down) touchDowns++;
+      if (down) {
+        drawStrokeDone();  // if its lift was missed
+        drawPressAt = ts.at;
+        touchDowns++;
+      }
       drawX0 = drawX = x;
       drawY0 = drawY = y;
       drawDownAt = millis();
@@ -225,7 +248,9 @@ static void drawTouch() {
       else {
         drawFinger = DRAW_STROKE;
         if (down) {
-          drawKeep();
+          memcpy(drawStart, drawInk->getBuffer(), DRAW_BYTES);
+          drawStartRotation = drawRotation;
+          drawStroking = true;
           if (drawPen != DRAW_ERASE && drawRotation < 0) drawRotation = rotation;
         }
         drawSegment(x, y, x, y);
@@ -251,6 +276,7 @@ static void drawLeave() {
   if (drawFinger != DRAW_UP) {
     drawFinger = DRAW_UP;
     drawSwallow = true;
+    drawStrokeDone();
   }
   if (!drawSwallow) return;
   TouchSample ts;

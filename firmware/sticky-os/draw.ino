@@ -1,8 +1,8 @@
 // The Draw app: quick scribbles with a finger. The ink is its own picture in
 // PSRAM, laid out as the canvas is, and copied under the status bar and the
 // toolbar on each redraw. It is meant as a sticky note, not a document: it is
-// only written to flash when the board goes to sleep (so it is still there on
-// waking), and Save puts a PNG on the microSD card's /drawings folder.
+// written to flash once it is left alone (so it is still there after a sleep or
+// a restart), and Save puts a PNG on the microSD card's /drawings folder.
 
 static const int DRAW_TOOL_H = 60;  // the toolbar at the bottom
 enum { DRAW_THIN, DRAW_THICK, DRAW_ERASE, DRAW_PENS };
@@ -17,11 +17,12 @@ static bool drawHasBefore, drawUnsaved, drawScreenDirty;
 static int drawPen = DRAW_THIN;
 
 // What the finger on the glass is doing.
-enum { DRAW_UP, DRAW_STROKE, DRAW_BAR, DRAW_TOOL };
+enum { DRAW_UP, DRAW_STROKE, DRAW_BAR, DRAW_TOOL, DRAW_IGNORE };
 static int drawFinger = DRAW_UP;
 static int drawX0, drawY0, drawX, drawY;
 static uint8_t drawId;
 static uint32_t drawSeen, drawDownAt;
+static bool drawSwallow;  // something came over the screen with the finger down: drop the rest of its touch
 
 static const size_t DRAW_BYTES = NW / 8 * NH;
 
@@ -48,7 +49,7 @@ static bool drawBegin() {
   return true;
 }
 
-// Before a deep sleep, which forgets PSRAM (and after Clear).
+// Onto flash: before a deep sleep, which forgets PSRAM, after Clear, and from drawTick().
 static void drawSync() {
   if (!drawInk || !drawUnsaved) return;
   drawUnsaved = false;
@@ -61,8 +62,15 @@ static void drawSync() {
   if (f) f.close();
   if (!ok) {
     LittleFS.remove(DRAW_FILE);
-    Serial.println("draw: couldn't keep the drawing through sleep");
+    Serial.println("draw: couldn't keep the drawing on flash");
   }
+}
+
+// From loop(): a restart (an update, a reset) doesn't pass through a sleep, so
+// also written on leaving Draw, or after half a minute with no finger.
+static void drawTick() {
+  bool here = screen == SCREEN_APP && app == APP_DRAW;
+  if (drawUnsaved && drawFinger == DRAW_UP && (!here || millis() - drawSeen > 30000)) drawSync();
 }
 
 // Draw is what the finger writes on: nothing is over it.
@@ -128,12 +136,12 @@ static bool drawBlank() {
 
 // The drawing alone, without the bar or the toolbar, as a PNG on the card.
 static void drawExport() {
+  if (drawBlank()) return;  // nothing to save
   if (!cardMount()) return shotSay(T(S_SHOT_NO_CARD), "");
   std::vector<uint8_t> png;
   bool ok = shotPngMono(drawInk->getBuffer(), NW, NH, drawRotation < 0 ? rotation : drawRotation, png);
   String name;
   if (!ok || !cardSavePng("drawings", png, name)) {
-    Serial.println("draw: save failed");
     return shotSay(T(S_DRAW_FAILED), "");
   }
   Serial.printf("draw: drawings/%s, %u bytes\n", name.c_str(), (unsigned)png.size());
@@ -175,7 +183,7 @@ static void drawLift() {
   if (was == DRAW_STROKE && drawPen == DRAW_ERASE && drawBlank()) drawRotation = -1;
   if (was == DRAW_BAR) {  // as everywhere: pull down for quick settings, tap for home
     if (dy > 70) openQuick();
-    else goHome();
+    else if (abs(drawX - drawX0) < 40 && abs(dy) < 40) goHome();
   } else if (was == DRAW_TOOL) {
     if (dy < -70) goHome();  // up from the bottom edge
     else if (abs(drawX - drawX0) < 40 && abs(dy) < 40) drawButton(drawButtonAt(drawX0));
@@ -195,21 +203,31 @@ static void drawTouch() {
     int x, y;
     touchToScreen(ts.p, x, y);
     // A pause with no lift, or another finger first in the report: not one line.
-    bool fresh = drawFinger == DRAW_UP || ts.at - drawSeen > 150 || (drawFinger == DRAW_STROKE && ts.p.id != drawId);
+    bool down = drawFinger == DRAW_UP || ts.at - drawSeen > 150;
+    bool other = !down && ts.p.id != drawId;
     lastActivity = millis();
     drawSeen = ts.at;
     drawId = ts.p.id;
-    if (fresh) {
-      touchDowns++;
+    if (down || other) {
+      bool bar = y < BAR_H + 10, tool = y >= H - DRAW_TOOL_H;  // the bar's tap area, as tap()
+      // The other finger only carries a line on, on the paper: a resting palm
+      // never presses a button, and Undo still takes back the whole stroke.
+      if (other && (drawFinger != DRAW_STROKE || bar || tool)) {
+        drawFinger = DRAW_IGNORE;
+        continue;
+      }
+      if (down) touchDowns++;
       drawX0 = drawX = x;
       drawY0 = drawY = y;
       drawDownAt = millis();
-      if (y < BAR_H) drawFinger = DRAW_BAR;
-      else if (y >= H - DRAW_TOOL_H) drawFinger = DRAW_TOOL;
+      if (bar) drawFinger = DRAW_BAR;
+      else if (tool) drawFinger = DRAW_TOOL;
       else {
         drawFinger = DRAW_STROKE;
-        drawKeep();
-        if (drawPen != DRAW_ERASE && drawRotation < 0) drawRotation = rotation;
+        if (down) {
+          drawKeep();
+          if (drawPen != DRAW_ERASE && drawRotation < 0) drawRotation = rotation;
+        }
         drawSegment(x, y, x, y);
       }
       continue;
@@ -227,8 +245,24 @@ static void drawTouch() {
   }
 }
 
-// Something else is on screen: forget a half-made gesture.
-static void drawLeave() { drawFinger = DRAW_UP; }
+// Something else is on screen. A finger still down was drawing or pressing here:
+// what is left of that touch mustn't act on what came over it.
+static void drawLeave() {
+  if (drawFinger != DRAW_UP) {
+    drawFinger = DRAW_UP;
+    drawSwallow = true;
+  }
+  if (!drawSwallow) return;
+  TouchSample ts;
+  while (touchQPop(ts)) {
+    drawSeen = ts.at;
+    if (ts.count <= 0) {
+      drawSwallow = false;
+      return;
+    }
+  }
+  if (millis() - drawSeen > 150) drawSwallow = false;
+}
 
 static void drawAppIcon(int cx, int cy, int s) {  // a pencil over a squiggle
   int r = s / 2, t = max(3, s / 16);

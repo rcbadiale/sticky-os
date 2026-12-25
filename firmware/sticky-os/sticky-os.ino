@@ -265,7 +265,9 @@ static bool touchOk;
 // quarter turns its ink was made in, -1 while it is empty.
 static volatile bool touchKeepMoves;
 static int drawRotation = -1;
+static bool drawBegin();
 static bool drawActive();
+static void drawTick();
 static void drawTouch();
 static void drawLeave();
 static void drawDrawApp();
@@ -1046,7 +1048,8 @@ static bool touchBegin() {
 // x, y, or lifted), so a tap made while loop() waits for the panel (0.5 to
 // 1.9 s) is not lost. loop() then runs the same tap and swipe rules on the
 // queued samples as it did on its own reads. Moves are folded: only where a
-// finger went down and where it was last matter to those rules.
+// finger went down and where it was last matter to those rules. (Draw keeps
+// them all, touchKeepMoves: they are the line.)
 static const int TOUCH_Q = 256;
 static TouchSample touchQ[TOUCH_Q];
 static int touchQHead, touchQLen;
@@ -6861,6 +6864,7 @@ static bool cardSavePng(const char *folder, const std::vector<uint8_t> &png, Str
   bool ok = f && fwrite(png.data(), 1, png.size(), f) == png.size();
   if (f) ok = fclose(f) == 0 && ok;
   if (!ok && f) remove(path.c_str());
+  if (!ok) Serial.printf("card: couldn't write %s\n", path.c_str());
   return ok;
 }
 
@@ -6886,7 +6890,6 @@ static void shotTake(bool four) {
   }
   String name;
   if (!ok || !cardSavePng("screenshots", png, name)) {
-    Serial.println("shot: save failed");
     return shotSay(T(S_SHOT_FAILED), "");
   }
   Serial.printf("shot: screenshots/%s, %u bytes, %s, in %lu ms\n", name.c_str(), (unsigned)png.size(),
@@ -8395,7 +8398,7 @@ void loop() {
   // countdown. OK or the Leave button ends it (action(), tap()).
   if (setupMode) bleProvTick();
 
-  touchKeepMoves = drawActive();
+  touchKeepMoves = drawActive() && drawBegin();
   if (!touchKeepMoves) drawLeave();
   if (touchOk && touchKeepMoves) {
     wasTouching = false;
@@ -8517,6 +8520,7 @@ void loop() {
   notesMarksTick();  // what it added stops standing out after a while
   gamesSave();  // a game's progress changed: written here, on the loop
   booksTick();  // Books: the card's scan, a book being got ready, the place written on leaving
+  drawTick();   // Draw: the ink written once it is left alone
   quotePoll();  // a quote has come from ZenQuotes
   chessRoomTick();  // remote chess room sync (games_chess.ino)
 
